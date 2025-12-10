@@ -1,0 +1,437 @@
+Guia para configurar as credenciais do 100ms no Replit:
+
+---
+
+## 🔑 Credenciais necessárias
+
+Você precisa de 3 credenciais do 100ms:
+
+1. App Access Key — para autenticação no frontend
+2. App Secret — para autenticação no backend
+3. Management Token — para operações administrativas (criar salas, etc.)
+
+---
+
+## 📝 Passo 1: Configurar variáveis de ambiente no Replit
+
+No Replit, crie/edite o arquivo `.env` na raiz do projeto:
+
+```env
+# 100ms Credentials
+HMS_APP_ACCESS_KEY=69388eebbd0dab5f9a014bde
+HMS_APP_SECRET=seu_app_secret_aqui
+HMS_MANAGEMENT_TOKEN=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpYXQiOjE3NjUzMTQzNDEsImV4cCI6MTc2NTkxOTE0MSwianRpIjoiOGJmOTQ2OTUtY2Y3Zi00OWJjLThlOWQtNzY2M2Q3YTk0MjQ0IiwidHlwZSI6Im1hbmFnZW1lbnQiLCJ2ZXJzaW9uIjoyLCJuYmYiOjE3NjUzMTQzNDEsImFjY2Vzc19rZXkiOiI2OTM4OGVlYmJkMGRhYjVmOWEwMTRiZGUifQ.o8WpTPWahcyNYf4B7JySb7HPAsAQIr_kSaDLLgoiyrE
+
+# 100ms Template ID (opcional - se você criou um template)
+HMS_TEMPLATE_ID=seu_template_id_aqui
+
+# 100ms API Base URL
+HMS_API_BASE_URL=https://api.100ms.live/v2
+```
+
+⚠️ Importante:
+- Substitua `seu_app_secret_aqui` pelo App Secret real (clique em "Show" para revelar)
+- O Management Token expira em 7 dias — você precisará regenerar depois
+
+---
+
+## 📦 Passo 2: Instalar dependências do 100ms
+
+No terminal do Replit, execute:
+
+```bash
+npm install @100mslive/server-sdk @100mslive/react-sdk
+```
+
+---
+
+## 🔧 Passo 3: Criar serviço 100ms no backend
+
+Crie o arquivo `server/services/100ms.js`:
+
+```javascript
+const HMS = require('@100mslive/server-sdk');
+require('dotenv').config();
+
+// Inicializar SDK do 100ms
+const hms = new HMS.HMS({
+  accessKey: process.env.HMS_APP_ACCESS_KEY,
+  secret: process.env.HMS_APP_SECRET,
+});
+
+class HMS100msService {
+  /**
+   * Criar uma nova sala (room) no 100ms
+   */
+  async criarSala(nome, descricao, tenant_id) {
+    try {
+      const room = await hms.room.create({
+        name: nome,
+        description: descricao,
+        template_id: process.env.HMS_TEMPLATE_ID, // Opcional
+        enabled: true,
+      });
+
+      return {
+        room_id: room.id,
+        room_code: room.code,
+        url: `https://app.100ms.live/${room.code}`,
+        success: true,
+      };
+    } catch (error) {
+      console.error('Erro ao criar sala 100ms:', error);
+      throw new Error(`Falha ao criar sala: ${error.message}`);
+    }
+  }
+
+  /**
+   * Gerar token de autenticação para participante entrar na sala
+   */
+  async gerarToken(room_id, user_id, role = 'guest', nome = 'Participante') {
+    try {
+      const token = await hms.auth.getManagementToken({
+        room_id: room_id,
+        user_id: user_id,
+        role: role,
+        type: 'app',
+      });
+
+      // OU usar o método de geração de token do SDK
+      const authToken = hms.auth.generateToken({
+        room_id: room_id,
+        user_id: user_id,
+        role: role,
+        type: 'app',
+      });
+
+      return {
+        token: authToken,
+        room_id: room_id,
+      };
+    } catch (error) {
+      console.error('Erro ao gerar token 100ms:', error);
+      throw new Error(`Falha ao gerar token: ${error.message}`);
+    }
+  }
+
+  /**
+   * Cancelar/Remover uma sala
+   */
+  async cancelarSala(room_id) {
+    try {
+      await hms.room.delete(room_id);
+      return { success: true };
+    } catch (error) {
+      console.error('Erro ao cancelar sala 100ms:', error);
+      throw new Error(`Falha ao cancelar sala: ${error.message}`);
+    }
+  }
+
+  /**
+   * Iniciar gravação da reunião
+   */
+  async iniciarGravacao(room_id) {
+    try {
+      const recording = await hms.recording.start({
+        room_id: room_id,
+        resolution: {
+          width: 1280,
+          height: 720,
+        },
+      });
+
+      return {
+        recording_id: recording.id,
+        status: recording.status,
+      };
+    } catch (error) {
+      console.error('Erro ao iniciar gravação 100ms:', error);
+      throw new Error(`Falha ao iniciar gravação: ${error.message}`);
+    }
+  }
+
+  /**
+   * Parar gravação e obter URL
+   */
+  async pararGravacao(recording_id) {
+    try {
+      const recording = await hms.recording.stop(recording_id);
+      
+      // Aguardar processamento (pode levar alguns segundos)
+      await this.aguardarProcessamento(recording_id);
+
+      const details = await hms.recording.get(recording_id);
+      
+      return {
+        recording_id: details.id,
+        url: details.url,
+        duration: details.duration,
+      };
+    } catch (error) {
+      console.error('Erro ao parar gravação 100ms:', error);
+      throw new Error(`Falha ao parar gravação: ${error.message}`);
+    }
+  }
+
+  /**
+   * Aguardar processamento da gravação
+   */
+  async aguardarProcessamento(recording_id, maxTentativas = 10) {
+    for (let i = 0; i < maxTentativas; i++) {
+      const recording = await hms.recording.get(recording_id);
+      
+      if (recording.status === 'ready') {
+        return recording;
+      }
+      
+      await new Promise(resolve => setTimeout(resolve, 2000)); // Aguarda 2s
+    }
+    
+    throw new Error('Timeout ao aguardar processamento da gravação');
+  }
+
+  /**
+   * Listar salas ativas
+   */
+  async listarSalas() {
+    try {
+      const rooms = await hms.room.list();
+      return rooms;
+    } catch (error) {
+      console.error('Erro ao listar salas 100ms:', error);
+      throw new Error(`Falha ao listar salas: ${error.message}`);
+    }
+  }
+
+  /**
+   * Obter detalhes de uma sala
+   */
+  async obterSala(room_id) {
+    try {
+      const room = await hms.room.get(room_id);
+      return room;
+    } catch (error) {
+      console.error('Erro ao obter sala 100ms:', error);
+      throw new Error(`Falha ao obter sala: ${error.message}`);
+    }
+  }
+}
+
+module.exports = new HMS100msService();
+```
+
+---
+
+## 🌐 Passo 4: Criar rotas da API
+
+Crie o arquivo `server/routes/reunioes.js`:
+
+```javascript
+const express = require('express');
+const router = express.Router();
+const hmsService = require('../services/100ms');
+const supabaseService = require('../services/supabase');
+
+/**
+ * Criar nova reunião
+ */
+router.post('/', async (req, res) => {
+  try {
+    const { nome, email, telefone, data_inicio, data_fim, titulo, tenant_id } = req.body;
+
+    // 1. Verificar disponibilidade
+    const disponibilidade = await supabaseService.verificarDisponibilidade(
+      tenant_id,
+      data_inicio,
+      data_fim
+    );
+
+    if (!disponibilidade.disponivel) {
+      return res.status(400).json({
+        error: 'Horário não disponível',
+        conflitos: disponibilidade.conflitos,
+      });
+    }
+
+    // 2. Criar sala no 100ms
+    const sala = await hmsService.criarSala(
+      titulo || `Reunião com ${nome}`,
+      `Reunião agendada para ${data_inicio}`,
+      tenant_id
+    );
+
+    // 3. Salvar no Supabase
+    const { data: reuniao } = await supabaseService.criarReuniao({
+      tenant_id,
+      nome,
+      email,
+      telefone,
+      data_inicio,
+      data_fim,
+      titulo,
+      room_id_100ms: sala.room_id,
+      room_code_100ms: sala.room_code,
+      link_reuniao: sala.url,
+    });
+
+    res.json({
+      success: true,
+      reuniao,
+      sala,
+    });
+  } catch (error) {
+    console.error('Erro ao criar reunião:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+/**
+ * Gerar token para entrar na reunião
+ */
+router.get('/:id/token-100ms', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { user_id, tenant_id } = req.user; // Do middleware de auth
+
+    // Buscar reunião
+    const reuniao = await supabaseService.buscarReuniao(id, tenant_id);
+
+    if (!reuniao) {
+      return res.status(404).json({ error: 'Reunião não encontrada' });
+    }
+
+    // Gerar token
+    const token = await hmsService.gerarToken(
+      reuniao.room_id_100ms,
+      user_id,
+      'host', // ou 'guest' dependendo do usuário
+      req.user.nome
+    );
+
+    res.json({
+      token: token.token,
+      room_id: reuniao.room_id_100ms,
+      room_code: reuniao.room_code_100ms,
+    });
+  } catch (error) {
+    console.error('Erro ao gerar token:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+/**
+ * Cancelar reunião
+ */
+router.delete('/:id', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { tenant_id } = req.user;
+
+    // Buscar reunião
+    const reuniao = await supabaseService.buscarReuniao(id, tenant_id);
+
+    if (!reuniao) {
+      return res.status(404).json({ error: 'Reunião não encontrada' });
+    }
+
+    // Cancelar sala no 100ms
+    await hmsService.cancelarSala(reuniao.room_id_100ms);
+
+    // Atualizar status no Supabase
+    await supabaseService.atualizarReuniao(id, {
+      status: 'cancelada',
+    });
+
+    res.json({ success: true });
+  } catch (error) {
+    console.error('Erro ao cancelar reunião:', error);
+    res.status(500).json({ error: error.message });
+  }
+});
+
+module.exports = router;
+```
+
+---
+
+## ⚙️ Passo 5: Configurar webhook no 100ms (opcional)
+
+No painel do 100ms, configure o webhook:
+
+1. Vá em Developer → Configure Webhook
+2. URL do webhook: `https://seu-replit.repl.co/api/webhooks/100ms`
+3. Eventos para receber:
+   - `room.started`
+   - `room.ended`
+   - `recording.started`
+   - `recording.stopped`
+
+---
+
+## 🧪 Passo 6: Testar conexão
+
+Crie um arquivo de teste `test-100ms.js`:
+
+```javascript
+require('dotenv').config();
+const hmsService = require('./server/services/100ms');
+
+async function testar() {
+  try {
+    console.log('🧪 Testando conexão com 100ms...');
+    
+    // Teste 1: Criar sala
+    const sala = await hmsService.criarSala(
+      'Teste de Sala',
+      'Sala criada para teste',
+      'test-tenant'
+    );
+    console.log('✅ Sala criada:', sala);
+    
+    // Teste 2: Listar salas
+    const salas = await hmsService.listarSalas();
+    console.log('✅ Salas encontradas:', salas.length);
+    
+    // Teste 3: Gerar token
+    const token = await hmsService.gerarToken(
+      sala.room_id,
+      'test-user',
+      'guest',
+      'Usuário Teste'
+    );
+    console.log('✅ Token gerado:', token.token.substring(0, 50) + '...');
+    
+    console.log('🎉 Todos os testes passaram!');
+  } catch (error) {
+    console.error('❌ Erro no teste:', error);
+  }
+}
+
+testar();
+```
+
+Execute:
+```bash
+node test-100ms.js
+```
+
+---
+
+## ✅ Checklist final
+
+1. ⬜ Adicionar credenciais no `.env`
+2. ⬜ Instalar dependências (`npm install`)
+3. ⬜ Criar `server/services/100ms.js`
+4. ⬜ Criar rotas da API
+5. ⬜ Testar conexão
+6. ⬜ Configurar webhook (opcional)
+
+---
+
+## 🔐 Segurança
+
+- Não commite o `.env` no Git
+- Use variáveis de ambiente no Replit
+- O Management Token expira em 7 dias — crie um script para regenerar automaticamente
+
+Precisa de ajuda com alguma parte específica?
